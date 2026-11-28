@@ -187,7 +187,7 @@ const THEMES_MAX_BYTES: usize = 100 * 1024;
 /// the same palettes the frontend defines in assets/themes.js; the node test
 /// web/tests/themes.test.mjs pins the frontend side, and this fn is unit
 /// tested for structure + id coverage.
-fn builtin_theme_manifests() -> Vec<(&'static str, serde_json::Value)> {
+fn builtin_theme_manifests() -> Vec<(String, serde_json::Value)> {
     let themes = [
         ("dark", "Dark", "dark", serde_json::json!({
             "--bg0": "#0b0e13", "--bg1": "#10141b", "--bg2": "#161c25", "--bg3": "#1c232e", "--bg4": "#232c38",

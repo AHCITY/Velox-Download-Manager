@@ -660,3 +660,50 @@ details.adv > summary:hover { color: var(--t1); }
   display: flex; align-items: center; justify-content: center;
 }
 .theme-sw .theme-rm:hover { filter: brightness(1.15); }
+
+/* ---------- community themes dialog (Appearance → Community themes) ---------- */
+.ct-dialog { max-width: 780px; }
+.ct-dialog:focus { outline: none; }
+.ct-body { padding-bottom: 10px; }
+.ct-status { font-size: 12px; color: var(--t3); min-height: 16px; margin-bottom: 8px; }
+.ct-errors { margin-bottom: 10px; display: flex; flex-direction: column; gap: 4px; }
+.ct-err {
+  font-size: 11.5px; color: var(--err); background: var(--err-bg);
+  border: 1px solid var(--err); border-radius: 8px; padding: 6px 9px;
+  display: flex; align-items: center; gap: 6px; word-break: break-word;
+}
+.ct-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px; max-height: 52vh; overflow-y: auto; padding: 2px;
+}
+.ct-card {
+  background: var(--bg1); border: 1px solid var(--line2); border-radius: 12px;
+  padding: 10px; display: flex; flex-direction: column; gap: 7px;
+}
+.ct-card.ct-previewing { border-color: var(--accent); background: var(--accent-bg); }
+.ct-card.ct-skel { gap: 9px; }
+.ct-mini {
+  height: 58px; border-radius: 8px; border: 1px solid var(--line);
+  padding: 9px; display: flex; flex-direction: column; justify-content: flex-end;
+  gap: 5px;
+}
+.ct-mini-bar { height: 5px; width: 80%; border-radius: 999px; }
+.ct-mini-dots { display: flex; gap: 5px; margin-top: 3px; }
+.ct-mini-dots span { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(0,0,0,.18); }
+.ct-title { display: flex; align-items: center; gap: 7px; }
+.ct-name { font-size: 13px; font-weight: 700; color: var(--t1); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-meta { font-size: 11px; color: var(--t3); }
+.ct-desc { font-size: 11.5px; color: var(--t2); line-height: 1.45; }
+.ct-actions { display: flex; gap: 6px; margin-top: 2px; }
+.ct-empty {
+  grid-column: 1 / -1; text-align: center; padding: 34px 16px;
+  border: 1px dashed var(--line2); border-radius: 12px; color: var(--t3);
+}
+.ct-empty h3 { color: var(--t2); font-size: 14.5px; margin-bottom: 6px; }
+.ct-empty p { font-size: 12.5px; max-width: 420px; margin: 0 auto; line-height: 1.55; }
+.ct-empty-icon { color: var(--t3); margin-bottom: 8px; }
+.ct-note { font-size: 11px; color: var(--t3); margin-top: 10px; line-height: 1.5; }
+@media (max-width: 640px) {
+  .ct-grid { grid-template-columns: 1fr; max-height: 60vh; }
+  .ct-dialog { max-width: 100%; }
+}

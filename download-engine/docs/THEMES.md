@@ -119,3 +119,35 @@ of every built-in theme:
 - Want to build on a built-in? Copy `soft-canopy.json`, change its `id`, tweak
   the colors, drop it in the same folder — it installs as a third-party theme
   after the WCAG check.
+
+## Community themes (Appearance → Community themes)
+
+The **Community themes** button opens a dialog that browses an online catalog:
+every theme is fetched, sanitized and contrast-checked exactly like a local
+install, can be **Preview**ed live (nothing is persisted; closing the dialog or
+the app restores the saved theme), and **Download**ed — which installs it into
+the app themes folder (desktop), applies it and persists the choice.
+
+### Catalog source format
+
+A source is an https URL serving JSON (CORS-enabled):
+
+```json
+{ "themes": [ { "id": "ocean-night", "name": "Ocean Night",
+    "type": "dark", "base": "dark", "author": "you", "version": "1.0",
+    "description": "…",
+    "colors": { "--accent": "#58c4ff", "--bg0": "#0a1218" } } ] }
+```
+
+A bare array of theme manifests is accepted too. Every entry must pass
+`sanitizeTheme()` (docs above) — entries that fail are listed as honest
+per-theme errors instead of becoming downloadable cards.
+
+### Adding a source
+
+Sources are configured in `web/assets/themes.js` → `COMMUNITY_SOURCES`
+(currently empty — the dialog ships first, the first public registry comes
+later). For testing or self-hosting, a list of URLs can also be provided
+without a code change via `localStorage["velox.community.sources"]`
+(a JSON array of https URLs); the dialog merges and dedupes both lists.
+The desktop app fetches catalogs through its CSP (`connect-src … https:`).
