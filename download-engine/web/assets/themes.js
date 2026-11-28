@@ -371,3 +371,122 @@ export async function listInstalledThemes() {
     return []; // browser preview / command unavailable
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Community themes (online catalog + live preview + downloads)        */
+/* ------------------------------------------------------------------ */
+
+// Online theme sources. EMPTY for now — the Community dialog ships first and
+// is fully functional (fetch → validate → preview → install); a public theme
+// registry lands later. Adding URLs here is all it takes to light it up.
+// A source must serve CORS-enabled JSON of the shape
+//   { "themes": [ manifest, … ] }     (a bare array of manifests works too)
+// where each manifest is the docs/THEMES.md theme format. Every entry runs
+// through the same sanitizeTheme() gate as a local install — community themes
+// are DATA, never code, and must pass the WCAG contrast check before they are
+// offered to the user.
+export const COMMUNITY_SOURCES = [];
+
+const LS_COMMUNITY_SOURCES = 'velox.community.sources'; // ops override list (JSON array of URLs)
+const LS_COMMUNITY_SAVED = 'velox.community.saved';     // downloaded manifests (id → manifest)
+
+/** Effective catalog URLs: code defaults + the localStorage override (a new
+ *  source can go live without a code change). http(s) only, deduped. */
+export function communitySourceUrls() {
+  let extra = [];
+  try { extra = JSON.parse(localStorage.getItem(LS_COMMUNITY_SOURCES) || '[]'); } catch { /* ignore */ }
+  const all = [...COMMUNITY_SOURCES, ...(Array.isArray(extra) ? extra : [])];
+  const seen = new Set();
+  const out = [];
+  for (const u of all) {
+    if (typeof u !== 'string' || !/^https?:\/\//i.test(u)) continue;
+    if (!seen.has(u)) { seen.add(u); out.push(u); }
+  }
+  return out;
+}
+
+/** Fetch + validate one catalog source. Resolves
+ *  `{ url, themes: [{ theme, manifest }], errors: [...] }` — never throws:
+ *  a dead or malformed source degrades to an honest error entry. */
+export async function fetchCommunityCatalog(url) {
+  const out = { url, themes: [], errors: [] };
+  try {
+    const r = await fetch(url, { headers: { accept: 'application/json' } });
+    if (!r.ok) { out.errors.push(`HTTP ${r.status}`); return out; }
+    const j = await r.json();
+    const list = Array.isArray(j) ? j : Array.isArray(j?.themes) ? j.themes : null;
+    if (!list) { out.errors.push('not a theme catalog (no "themes" array)'); return out; }
+    for (const m of list.slice(0, 200)) {
+      const res = sanitizeTheme(m);
+      const label = (m && (m.name || m.id)) || 'unnamed theme';
+      if (res.ok) out.themes.push({ theme: res.theme, manifest: m });
+      else out.errors.push(`${label}: ${res.errors[0]}`);
+    }
+  } catch (e) {
+    out.errors.push(String((e && e.message) || e));
+  }
+  return out;
+}
+
+/** Saved (downloaded) community manifests — the browser-side registry that
+ *  keeps a downloaded theme re-installable; desktop additionally installs the
+ *  manifest into the app themes folder at download time. */
+function savedMap() {
+  try {
+    return new Map(Object.entries(JSON.parse(localStorage.getItem(LS_COMMUNITY_SAVED) || '{}')));
+  } catch { return new Map(); }
+}
+function writeSaved(map) {
+  try { localStorage.setItem(LS_COMMUNITY_SAVED, JSON.stringify(Object.fromEntries(map))); } catch { /* ignore */ }
+}
+export function savedCommunityEntries() { return [...savedMap().keys()]; }
+export function isCommunitySaved(id) { return savedMap().has(id); }
+
+/** Persist a community manifest locally. Same sanitize gate as everything
+ *  else; returns `{ ok, theme, errors? }`. */
+export function saveCommunityManifest(manifest) {
+  const res = sanitizeTheme(manifest);
+  if (!res.ok) return res;
+  const m = savedMap();
+  m.set(res.theme.id, manifest);
+  writeSaved(m);
+  return res;
+}
+export function removeSavedCommunityTheme(id) {
+  const m = savedMap();
+  m.delete(id);
+  writeSaved(m);
+}
+
+/* Live preview — pure visual, persists nothing: the snapshot restores every
+ * theme variable exactly, and the boot cache (velox.theme.cache) is never
+ * touched, so closing the dialog or the app lands back on the saved theme. */
+let previewSnapshot = null;
+
+export function previewActive() { return previewSnapshot !== null; }
+
+export function previewTheme(theme) {
+  if (previewSnapshot) endThemePreview(); // never stack previews
+  if (!theme || contrastReport(theme).length) return false;
+  const root = document.documentElement;
+  previewSnapshot = { ds: root.dataset.theme || '', cs: root.style.colorScheme || '', vars: {} };
+  for (const k of THEME_VARS) previewSnapshot.vars[k] = root.style.getPropertyValue(k);
+  root.dataset.theme = 'custom';
+  root.style.colorScheme = theme.type;
+  for (const [k, v] of Object.entries(theme.colors)) root.style.setProperty(k, v);
+  return true;
+}
+
+export function endThemePreview() {
+  if (!previewSnapshot) return false;
+  const root = document.documentElement;
+  root.dataset.theme = previewSnapshot.ds || 'dark';
+  root.style.colorScheme = previewSnapshot.cs;
+  for (const k of THEME_VARS) {
+    const v = previewSnapshot.vars[k];
+    if (v) root.style.setProperty(k, v);
+    else root.style.removeProperty(k);
+  }
+  previewSnapshot = null;
+  return true;
+}

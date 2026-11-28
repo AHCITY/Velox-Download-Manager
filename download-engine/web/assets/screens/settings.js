@@ -8,6 +8,7 @@ import { fmtBytes } from '../store.js';
 import { isDesktop, defaultDownloadDir, pickDirectory } from '../api.js';
 import { el, esc } from '../ui.js';
 import { BUILTIN_THEMES, customThemeList, applyTheme, registerCustomTheme, unregisterCustomTheme, sanitizeTheme, listInstalledThemes, getTheme } from '../themes.js';
+import { openCommunityThemes } from './communityThemes.js';
 
 let built = false;
 let section = 'general';
@@ -230,6 +231,7 @@ function themeRow() {
       <div id="seThemeErr" class="s-desc" style="color:var(--err);margin-top:6px"></div>
     </div>
     <div class="s-ctl" style="flex-direction:column;align-items:flex-end;gap:8px">
+      <button class="btn sm" id="seThemeCommunity">${icon('globe', 12)} Community themes</button>
       <button class="btn sm" id="seThemeInstall">${icon('plus', 12)} Install theme…</button>
       <button class="btn sm ghost" id="seThemeReload">${icon('refresh', 12)} Refresh list</button>
     </div></div>`);
@@ -274,6 +276,7 @@ function themeRow() {
       };
       b.style.position = 'relative';
       b.appendChild(rm);
+      customBox.appendChild(b); // was missing: installed swatches never rendered
     }
     // mark selection state on freshly painted buttons
     swatches.querySelectorAll('.theme-sw').forEach((b) =>
@@ -283,6 +286,10 @@ function themeRow() {
   };
   paint();
 
+  row.querySelector('#seThemeCommunity').onclick = () => {
+    // the dialog repaints the Appearance tab after a download installs
+    openCommunityThemes({ onInstalled: () => paint() });
+  };
   row.querySelector('#seThemeInstall').onclick = async () => {
     // desktop: native file open via the dialog plugin; browser preview: paste
     if (window.__TAURI__?.core?.invoke) {

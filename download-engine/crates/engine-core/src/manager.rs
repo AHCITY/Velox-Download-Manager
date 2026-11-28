@@ -1063,9 +1063,11 @@ impl DownloadManager {
             acfg.media_merge = None;
             acfg.verify = None;
             acfg.filename = spec.audio_name.clone();
-            Some((spec, acfg, row.dest_dir))
+            // The user's typed name (Add dialog) must survive to the FINAL artifact.
+            let user_filename = cfg.filename.clone();
+            Some((spec, acfg, row.dest_dir, user_filename))
         })();
-        let Some((spec, acfg, dest_dir)) = setup else {
+        let Some((spec, acfg, dest_dir, user_filename)) = setup else {
             self.media_jobs.lock().unwrap().remove(&video_id);
             return;
         };
@@ -1074,16 +1076,35 @@ impl DownloadManager {
         // audio half, no merge. The row keeps describing the final MP3.
         if spec.convert == Some(crate::config::MediaConvert::Mp3) {
             let row_file = std::path::Path::new(&dest_dir).join(self.video_final_name(video_id));
-            let out_name = spec
-                .output_name
-                .clone()
-                .unwrap_or_else(|| "audio.mp3".into());
+            // Final name priority — keep it simple, no "(merged)" suffixes, ever:
+            // 1) the name the user typed in the Add dialog (".mp3" added if absent);
+            // 2) the extractor's media title (the YouTube default, "Title.mp3");
+            // 3) safe fallback "audio.mp3".
+            let user_name = user_filename
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .map(|n| crate::naming::sanitize_filename(&n));
+            let out_name = match user_name {
+                Some(u) if u.to_ascii_lowercase().ends_with(".mp3") => u,
+                Some(u) => format!("{u}.mp3"),
+                None => crate::naming::sanitize_filename(
+                    &spec
+                        .output_name
+                        .clone()
+                        .unwrap_or_else(|| "audio.mp3".into()),
+                ),
+            };
             let mut out = std::path::Path::new(&dest_dir).join(&out_name);
-            let mut n = 1u32;
-            while out.exists() {
-                let stem = out_name.trim_end_matches(".mp3");
-                out = std::path::Path::new(&dest_dir).join(format!("{stem}({n}).mp3"));
-                n += 1;
+            // out == row_file happens when the user typed an .mp3 name (the raw
+            // stream row carries the same name) — that is an in-place replace by
+            // design, not a collision: skip the (n) dedup for it.
+            if !acfg.overwrite && out != row_file {
+                let mut n = 1u32;
+                while out.exists() {
+                    let stem = out_name.strip_suffix(".mp3").unwrap_or(&out_name);
+                    out = std::path::Path::new(&dest_dir).join(format!("{stem}({n}).mp3"));
+                    n += 1;
+                }
             }
             let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
             self.merge_triggers
@@ -1091,9 +1112,15 @@ impl DownloadManager {
                 .unwrap()
                 .insert(video_id, kill_tx);
             let port = self.media_merge.lock().unwrap().clone();
+            // Crash-safe conversion: ffmpeg writes to a `.converting.part` temp
+            // (the pinned `-f mp3` muxer accepts the unknown suffix); the final
+            // name appears via rename only on success — a killed conversion never
+            // leaves a truncated MP3 behind.
+            let part = std::path::Path::new(&dest_dir).join(format!("{out_name}.converting.part"));
+            let _ = std::fs::remove_file(&part);
             let res = match port {
                 Some(port) => {
-                    port.convert_to_mp3(video_id, &row_file, &out, &self.events, kill_rx)
+                    port.convert_to_mp3(video_id, &row_file, &part, &self.events, kill_rx)
                         .await
                 }
                 None => Err(crate::error::EngineError::new(
@@ -1103,6 +1130,19 @@ impl DownloadManager {
                 )),
             };
             self.merge_triggers.lock().unwrap().remove(&video_id);
+            let res = match res {
+                Ok(()) => match std::fs::rename(&part, &out) {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(crate::error::EngineError::new(
+                        crate::error::ErrorKind::Io,
+                        format!("cannot finalize the MP3: {e}"),
+                    )),
+                },
+                r @ Err(_) => r,
+            };
+            if res.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
             match res {
                 Ok(()) => {
                     // the row now describes the converted MP3
@@ -1122,7 +1162,11 @@ impl DownloadManager {
                         row.total_size = std::fs::metadata(&out).ok().map(|m| m.len() as i64);
                         let _ = self.db.update_download(&row);
                     }
-                    let _ = std::fs::remove_file(&row_file);
+                    // the raw stream is consumed by the conversion — unless the
+                    // user's typed name made it the SAME file (in-place replace)
+                    if row_file != out {
+                        let _ = std::fs::remove_file(&row_file);
+                    }
                     info!(video_id, "media job: MP3 extraction finalized");
                 }
                 Err(e) => {
@@ -1283,11 +1327,41 @@ impl DownloadManager {
             .as_ref()
             .and_then(|m| m.output_ext.clone())
             .unwrap_or_else(|| "mp4".into());
-        let explicit_name = cfg
-            .media_merge
-            .as_ref()
-            .and_then(|m| m.output_name.clone())
-            .filter(|n| !n.is_empty());
+        // Final name priority — keep it simple, no "(merged)" suffixes, ever:
+        // 1) the name the user typed in the Add dialog ("." + merged container
+        //    extension added when absent or not a merge-supported container);
+        // 2) the extractor's media title (the YouTube default, "Title.mp4");
+        // 3) the video row's stem with the merged extension.
+        let user_name = cfg
+            .filename
+            .clone()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .map(|n| crate::naming::sanitize_filename(&n));
+        let explicit_name = match user_name {
+            Some(u) => {
+                let mergeable_ext = std::path::Path::new(&u)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| {
+                        matches!(
+                            e.to_ascii_lowercase().as_str(),
+                            "mp4" | "m4v" | "mov" | "mkv" | "webm"
+                        )
+                    })
+                    .unwrap_or(false);
+                if mergeable_ext {
+                    Some(u)
+                } else {
+                    Some(format!("{u}.{ext}"))
+                }
+            }
+            None => cfg
+                .media_merge
+                .as_ref()
+                .and_then(|m| m.output_name.clone())
+                .filter(|n| !n.is_empty()),
+        };
         let mut output = match explicit_name {
             Some(name) => dest_dir.join(name),
             None => {
@@ -1299,7 +1373,13 @@ impl DownloadManager {
                 dest_dir.join(format!("{stem}.{ext}"))
             }
         };
-        if !cfg.overwrite {
+        // output == video_path is legal and common when the user typed the name
+        // themselves (the video row was named from the same input) — the merge
+        // writes to `output.merging.part` and the finalize rename replaces the
+        // video-only intermediate, which the media-job cleanup then leaves alone
+        // (it only removes the intermediate when the names differ). No (n) dedup
+        // for that same-name replace.
+        if !cfg.overwrite && output != video_path {
             let mut n = 1;
             while output.exists() {
                 // (n) dedup works for both derived and explicit output names
@@ -1316,10 +1396,12 @@ impl DownloadManager {
                 n += 1;
             }
         }
-        if output == video_path || output == audio_path {
+        // Only the AUDIO source stays untouchable; the video source may be
+        // replaced by the merged artifact (same-name in-place merge above).
+        if output == audio_path {
             return Err(EngineError::new(
                 ErrorKind::InvalidConfig,
-                "merge output path would overwrite a source stream",
+                "merge output path would overwrite the audio stream",
             ));
         }
 
@@ -2409,6 +2491,165 @@ mod merge_tests {
             m.db.get_download(v).unwrap().unwrap().final_name,
             "video.mkv"
         );
+    }
+
+    /// Fake MP3 conversion stage: writes the output like ffmpeg would.
+    struct FakeConvert;
+
+    #[async_trait::async_trait]
+    impl crate::ports::MediaMergePort for FakeConvert {
+        async fn merge(
+            &self,
+            _id: i64,
+            _video: &std::path::Path,
+            _audio: &std::path::Path,
+            _output: &std::path::Path,
+            _bus: &crate::events::EventBus,
+            _kill: tokio::sync::watch::Receiver<bool>,
+        ) -> Result<(), EngineError> {
+            Err(EngineError::new(
+                ErrorKind::MergeFailed,
+                "merge unused in convert tests",
+            ))
+        }
+
+        async fn convert_to_mp3(
+            &self,
+            _id: i64,
+            input: &std::path::Path,
+            output: &std::path::Path,
+            _bus: &crate::events::EventBus,
+            _kill: tokio::sync::watch::Receiver<bool>,
+        ) -> Result<(), EngineError> {
+            assert!(input.is_file(), "convert input must exist");
+            std::fs::write(output, b"mp3-bytes")
+                .map_err(|e| EngineError::new(ErrorKind::Io, format!("write failed: {e}")))?;
+            Ok(())
+        }
+    }
+
+    fn mp3_cfg(filename: Option<&str>) -> String {
+        serde_json::to_string(&DownloadConfig {
+            filename: filename.map(|s| s.to_string()),
+            media_merge: Some(crate::config::MediaMergeSpec {
+                audio_url: String::new(),
+                output_ext: Some("mp3".into()),
+                output_name: Some("YouTube Title.mp3".into()),
+                audio_name: None,
+                convert: Some(crate::config::MediaConvert::Mp3),
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn media_job_user_filename_wins_for_mp3_no_merged_suffix() {
+        let data = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let m = mgr(data.path());
+        m.set_media_merge(Some(Arc::new(FakeConvert)));
+        std::fs::write(dest.path().join("raw.m4a"), b"raw").unwrap();
+        let v =
+            m.db.insert_download(&completed_row(
+                dest.path(),
+                "raw.m4a",
+                &mp3_cfg(Some("My Song")),
+            ))
+            .unwrap();
+        m.clone().run_media_job(v).await;
+
+        let row = m.db.get_download(v).unwrap().unwrap();
+        // the USER's name, not "YouTube Title.mp3", no "(merged)" anywhere
+        assert_eq!(row.final_name, "My Song.mp3");
+        assert_eq!(
+            std::fs::read(dest.path().join("My Song.mp3")).unwrap(),
+            b"mp3-bytes"
+        );
+        assert!(!dest.path().join("YouTube Title.mp3").exists());
+        // raw stream consumed; no temp residue
+        assert!(!dest.path().join("raw.m4a").exists());
+        assert!(!dest.path().join("My Song.mp3.converting.part").exists());
+    }
+
+    #[tokio::test]
+    async fn media_job_user_mp3_name_replaces_raw_stream_in_place() {
+        let data = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let m = mgr(data.path());
+        m.set_media_merge(Some(Arc::new(FakeConvert)));
+        // user typed "Song.mp3" → the raw row carries the same name
+        std::fs::write(dest.path().join("Song.mp3"), b"raw-bytes").unwrap();
+        let v =
+            m.db.insert_download(&completed_row(
+                dest.path(),
+                "Song.mp3",
+                &mp3_cfg(Some("Song.mp3")),
+            ))
+            .unwrap();
+        m.clone().run_media_job(v).await;
+
+        let row = m.db.get_download(v).unwrap().unwrap();
+        assert_eq!(row.final_name, "Song.mp3");
+        // in-place replace: the MP3 stands where the raw stream stood
+        assert_eq!(
+            std::fs::read(dest.path().join("Song.mp3")).unwrap(),
+            b"mp3-bytes"
+        );
+        assert!(!dest.path().join("Song(1).mp3").exists());
+    }
+
+    #[tokio::test]
+    async fn merge_streams_user_filename_wins_over_extractor_title() {
+        let data = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let m = mgr(data.path());
+        std::fs::write(dest.path().join("video.m4s"), b"v").unwrap();
+        std::fs::write(dest.path().join("audio.m4s"), b"a").unwrap();
+        let cfg = r#"{"filename":"My Movie","media_merge":{"audio_url":"https://example.com/a.m4a","output_ext":"mp4","output_name":"YouTube Title.mp4"}}"#;
+        let v =
+            m.db.insert_download(&completed_row(dest.path(), "video.m4s", cfg))
+                .unwrap();
+        let a =
+            m.db.insert_download(&completed_row(dest.path(), "audio.m4s", "{}"))
+                .unwrap();
+        m.set_media_merge(Some(Arc::new(FakeMerge(Mode::Ok))));
+        m.merge_streams(v, a).await.unwrap();
+        assert_eq!(
+            m.db.get_download(v).unwrap().unwrap().final_name,
+            "My Movie.mp4"
+        );
+        assert!(dest.path().join("My Movie.mp4").is_file());
+        assert!(!dest.path().join("YouTube Title.mp4").exists());
+    }
+
+    #[tokio::test]
+    async fn merge_streams_same_name_as_video_row_replaces_in_place() {
+        let data = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let m = mgr(data.path());
+        std::fs::write(dest.path().join("Movie.mp4"), b"v").unwrap();
+        std::fs::write(dest.path().join("audio.m4s"), b"a").unwrap();
+        // user typed "Movie.mp4" → the video row was named from the same input;
+        // the merged artifact replaces the video-only intermediate under that name
+        let cfg = r#"{"filename":"Movie.mp4","media_merge":{"audio_url":"https://example.com/a.m4a","output_ext":"mp4","output_name":"YouTube Title.mp4"}}"#;
+        let v =
+            m.db.insert_download(&completed_row(dest.path(), "Movie.mp4", cfg))
+                .unwrap();
+        let a =
+            m.db.insert_download(&completed_row(dest.path(), "audio.m4s", "{}"))
+                .unwrap();
+        m.set_media_merge(Some(Arc::new(FakeMerge(Mode::Ok))));
+        m.merge_streams(v, a).await.unwrap();
+        let row = m.db.get_download(v).unwrap().unwrap();
+        assert_eq!(row.state, states::COMPLETED);
+        assert_eq!(row.final_name, "Movie.mp4");
+        assert_eq!(
+            std::fs::read(dest.path().join("Movie.mp4")).unwrap(),
+            b"merged-bytes"
+        );
+        assert!(!dest.path().join("Movie(1).mp4").exists());
+        assert!(!dest.path().join("Movie.mp4.merging.part").exists());
     }
 }
 

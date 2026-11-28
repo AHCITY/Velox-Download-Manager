@@ -177,9 +177,10 @@ impl TorrentEngine {
 
         // magnets and http(s) URLs go through librqbit's URL path (magnets resolve
         // via DHT/trackers, URLs are fetched); local files load as raw bytes
-        let add = if source.starts_with("http://") || source.starts_with("https://") {
-            AddTorrent::from_url(source.to_string())
-        } else if source.starts_with("magnet:") {
+        let add = if source.starts_with("http://")
+            || source.starts_with("https://")
+            || source.starts_with("magnet:")
+        {
             AddTorrent::from_url(source.to_string())
         } else {
             AddTorrent::from_bytes(Self::read_torrent_file(source)?)
@@ -430,25 +431,6 @@ fn torrent_listen_port() -> u16 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn torrent_listen_port_env_overrides_ephemeral_default() {
-        // unset → ephemeral (0)
-        std::env::remove_var("DXDL_TORRENT_PORT");
-        assert_eq!(torrent_listen_port(), 0);
-        // garbage → ephemeral (0), honest fallback
-        std::env::set_var("DXDL_TORRENT_PORT", "not-a-port");
-        assert_eq!(torrent_listen_port(), 0);
-        // explicit port honored
-        std::env::set_var("DXDL_TORRENT_PORT", "4240");
-        assert_eq!(torrent_listen_port(), 4240);
-        std::env::remove_var("DXDL_TORRENT_PORT");
-    }
-}
-
 fn looks_like_placeholder(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.is_empty()
@@ -569,5 +551,24 @@ impl TorrentPort for TorrentEngine {
                 .await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn torrent_listen_port_env_overrides_ephemeral_default() {
+        // unset → ephemeral (0)
+        std::env::remove_var("DXDL_TORRENT_PORT");
+        assert_eq!(torrent_listen_port(), 0);
+        // garbage → ephemeral (0), honest fallback
+        std::env::set_var("DXDL_TORRENT_PORT", "not-a-port");
+        assert_eq!(torrent_listen_port(), 0);
+        // explicit port honored
+        std::env::set_var("DXDL_TORRENT_PORT", "4240");
+        assert_eq!(torrent_listen_port(), 4240);
+        std::env::remove_var("DXDL_TORRENT_PORT");
     }
 }
